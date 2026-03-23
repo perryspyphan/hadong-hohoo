@@ -21,7 +21,7 @@ interface Store {
   id: number; name: string; type: string; status: string;
   address: string; district: string; phone: string; hours: string;
   price: number; rating: number; reviews: number; notes: string;
-  lat?: number; lng?: number;
+  lat?: number; lng?: number; image_url?: string;
 }
 
 interface Stats {
@@ -33,7 +33,22 @@ interface Stats {
 const emptyForm = {
   name: '', type: 'Phở', status: 'Đang mở', address: '',
   district: '', phone: '', hours: '', price: '', rating: '',
-  reviews: '', notes: '', lat: '', lng: ''
+  reviews: '', notes: '', lat: '', lng: '', image_url: ''
+};
+
+const statusStyle = (s: string): React.CSSProperties => ({
+  background: s === 'Đang mở' ? '#dcfce7' : s === 'Đóng cửa' ? '#fee2e2' : '#fef9c3',
+  color: s === 'Đang mở' ? '#16a34a' : s === 'Đóng cửa' ? '#dc2626' : '#d97706',
+  fontSize: 10, fontWeight: 700, padding: '3px 10px',
+  borderRadius: 20, textTransform: 'uppercase' as const,
+  display: 'inline-block',
+});
+
+const catBg: Record<string, string> = {
+  'bg-orange-50': '#fff7ed', 'bg-blue-50': '#eff6ff', 'bg-green-50': '#f0fdf4',
+  'bg-pink-50': '#fdf2f8', 'bg-purple-50': '#faf5ff', 'bg-red-50': '#fff1f2',
+  'bg-indigo-50': '#eef2ff', 'bg-lime-50': '#f7fee7', 'bg-yellow-50': '#fefce8',
+  'bg-amber-50': '#fffbeb',
 };
 
 export default function Home() {
@@ -50,6 +65,7 @@ export default function Home() {
   const [form, setForm] = useState({ ...emptyForm });
   const [toast, setToast] = useState<{ msg: string; type: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [imageTab, setImageTab] = useState<'url' | 'file'>('url');
 
   const showToast = (msg: string, type = '') => {
     setToast({ msg, type });
@@ -57,18 +73,22 @@ export default function Home() {
   };
 
   const fetchStats = useCallback(async () => {
-    const res = await fetch('/api/stores/stats');
-    setStats(await res.json());
+    try {
+      const res = await fetch('/api/stores/stats');
+      setStats(await res.json());
+    } catch (e) { console.error(e); }
   }, []);
 
   const fetchStores = useCallback(async () => {
     setLoading(true);
-    const p = new URLSearchParams({ search, sort });
-    if (activeStatus !== 'all') p.set('status', activeStatus);
-    if (activeType !== 'all') p.set('type', activeType);
-    if (district) p.set('district', district);
-    const res = await fetch(`/api/stores?${p}`);
-    setStores(await res.json());
+    try {
+      const p = new URLSearchParams({ search, sort });
+      if (activeStatus !== 'all') p.set('status', activeStatus);
+      if (activeType !== 'all') p.set('type', activeType);
+      if (district) p.set('district', district);
+      const res = await fetch(`/api/stores?${p}`);
+      setStores(await res.json());
+    } catch (e) { console.error(e); }
     setLoading(false);
   }, [search, sort, activeStatus, activeType, district]);
 
@@ -78,7 +98,13 @@ export default function Home() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, sort, activeStatus, activeType, district]);
 
-  const openAdd = () => { setEditId(null); setForm({ ...emptyForm }); setModal(true); };
+  const openAdd = () => {
+    setEditId(null);
+    setForm({ ...emptyForm });
+    setImageTab('url');
+    setModal(true);
+  };
+
   const openEdit = (s: Store) => {
     setEditId(s.id);
     setForm({
@@ -87,8 +113,35 @@ export default function Home() {
       price: String(s.price || ''), rating: String(s.rating || ''),
       reviews: String(s.reviews || ''), notes: s.notes || '',
       lat: String(s.lat || ''), lng: String(s.lng || ''),
+      image_url: s.image_url || '',
     });
+    setImageTab(s.image_url?.startsWith('data:') ? 'file' : 'url');
     setModal(true);
+  };
+
+  // ✅ Resize ảnh trước khi lưu
+  const handleImageUpload = (file: File) => {
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Ảnh tối đa 5MB!', 'error');
+      return;
+    }
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const maxW = 800, maxH = 600;
+      let w = img.width, h = img.height;
+      if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+      if (h > maxH) { w = Math.round(w * maxH / h); h = maxH; }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d')!.drawImage(img, 0, 0, w, h);
+      const resized = canvas.toDataURL('image/jpeg', 0.75);
+      setForm(v => ({ ...v, image_url: resized }));
+      URL.revokeObjectURL(url);
+      showToast('✅ Ảnh đã chọn!', 'success');
+    };
+    img.src = url;
   };
 
   const saveStore = async () => {
@@ -112,10 +165,10 @@ export default function Home() {
     if (res.ok) {
       setModal(false);
       showToast(editId ? '✅ Đã cập nhật!' : '✅ Đã thêm mới!', 'success');
-      fetchStores();
-      fetchStats();
+      fetchStores(); fetchStats();
     } else {
-      showToast('❌ Có lỗi xảy ra, vui lòng thử lại!', 'error');
+      const err = await res.json().catch(() => ({}));
+      showToast('❌ ' + (err.error || 'Có lỗi xảy ra!'), 'error');
     }
   };
 
@@ -123,8 +176,7 @@ export default function Home() {
     if (!confirm('Xóa cửa hàng này?')) return;
     await fetch(`/api/stores/${id}`, { method: 'DELETE' });
     showToast('🗑️ Đã xóa', '');
-    fetchStores();
-    fetchStats();
+    fetchStores(); fetchStats();
   };
 
   const getCat = (type: string) => CATEGORIES[type] || CATEGORIES['Khác'];
@@ -134,16 +186,11 @@ export default function Home() {
     for (let i = 1; i <= 5; i++) s += i <= Math.floor(r) ? '★' : '☆';
     return s;
   };
-  const statusBadge = (s: string) =>
-    s === 'Đang mở' ? 'bg-green-100 text-green-700' :
-    s === 'Đóng cửa' ? 'bg-red-100 text-red-700' :
-    'bg-yellow-100 text-yellow-700';
 
   const storesWithCoords = stores.filter(s => s.lat && s.lng);
 
   return (
     <div style={{ fontFamily: 'Be Vietnam Pro, sans-serif', background: '#f7f9fb', minHeight: '100vh' }}>
-      {/* HEADER */}
       <header style={{ background: '#005db6', color: 'white', padding: '0 1.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '64px', position: 'sticky', top: 0, zIndex: 100, boxShadow: '0 2px 16px rgba(0,93,182,0.25)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ fontSize: 22 }}>🍜</span>
@@ -158,7 +205,6 @@ export default function Home() {
       </header>
 
       <div style={{ display: 'flex', minHeight: 'calc(100vh - 64px)' }}>
-        {/* SIDEBAR */}
         <aside style={{ width: 260, flexShrink: 0, background: 'white', borderRight: '1px solid #e2e8f0', padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           <div>
             <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1.5, textTransform: 'uppercase', color: '#64748b', marginBottom: 8 }}>Tổng quan</div>
@@ -180,14 +226,7 @@ export default function Home() {
           {view === 'map' && (
             <div style={{ background: '#eff6ff', borderRadius: 10, padding: '12px', border: '1px solid #bfdbfe' }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: '#005db6', marginBottom: 4 }}>🗺️ Chế độ bản đồ</div>
-              <div style={{ fontSize: 12, color: '#1e40af' }}>
-                <b>{storesWithCoords.length}</b> / {stores.length} cửa hàng có tọa độ
-              </div>
-              {stores.length - storesWithCoords.length > 0 && (
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                  {stores.length - storesWithCoords.length} cửa hàng chưa có tọa độ
-                </div>
-              )}
+              <div style={{ fontSize: 12, color: '#1e40af' }}><b>{storesWithCoords.length}</b> / {stores.length} cửa hàng có tọa độ</div>
             </div>
           )}
 
@@ -224,9 +263,7 @@ export default function Home() {
           </div>
         </aside>
 
-        {/* MAIN */}
         <main style={{ flex: 1, padding: '1.5rem', overflowY: 'auto' }}>
-          {/* Topbar */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1.25rem', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
               <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }}>🔍</span>
@@ -243,11 +280,7 @@ export default function Home() {
               <option value="newest">Mới thêm nhất</option>
             </select>
             <div style={{ display: 'flex', gap: 4 }}>
-              {([
-                { v: 'grid', icon: '⊞' },
-                { v: 'list', icon: '☰' },
-                { v: 'map', icon: '🗺️' },
-              ] as const).map(({ v, icon }) => (
+              {([{ v: 'grid', icon: '⊞' }, { v: 'list', icon: '☰' }, { v: 'map', icon: '🗺️' }] as const).map(({ v, icon }) => (
                 <button key={v} onClick={() => setView(v)} style={{ width: 36, height: 36, border: '1px solid #e2e8f0', borderRadius: 8, background: view === v ? '#005db6' : 'white', color: view === v ? 'white' : '#1e293b', cursor: 'pointer', fontSize: 14 }}>
                   {icon}
                 </button>
@@ -256,34 +289,27 @@ export default function Home() {
           </div>
 
           <div style={{ fontSize: 13, color: '#64748b', marginBottom: '1rem' }}>
-            {loading ? 'Đang tải...' : view === 'map'
-              ? `Hiển thị ${storesWithCoords.length} cửa hàng trên bản đồ`
-              : `Hiển thị ${stores.length} cửa hàng`}
+            {loading ? 'Đang tải...' : view === 'map' ? `Hiển thị ${storesWithCoords.length} cửa hàng trên bản đồ` : `Hiển thị ${stores.length} cửa hàng`}
           </div>
 
-          {/* MAP VIEW */}
           {view === 'map' && (
-            <div style={{ height: 'calc(100vh - 220px)', borderRadius: 14, overflow: 'hidden', border: '1px solid #e2e8f0', boxShadow: '0 2px 16px rgba(0,0,0,0.06)' }}>
+            <div style={{ height: 'calc(100vh - 220px)', borderRadius: 14, overflow: 'hidden', border: '1px solid #e2e8f0' }}>
               {storesWithCoords.length === 0 ? (
                 <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', color: '#64748b', gap: 12 }}>
                   <div style={{ fontSize: 48 }}>🗺️</div>
                   <div style={{ fontSize: 16, fontWeight: 600 }}>Chưa có cửa hàng nào có tọa độ</div>
-                  <div style={{ fontSize: 13, color: '#94a3b8', textAlign: 'center', maxWidth: 320 }}>
-                    Mở chỉnh sửa từng cửa hàng và điền tọa độ <b>Vĩ độ (lat)</b> và <b>Kinh độ (lng)</b> để hiển thị trên bản đồ.
-                  </div>
-                  <div style={{ background: '#eff6ff', borderRadius: 10, padding: '12px 18px', fontSize: 12, color: '#1e40af', marginTop: 4 }}>
-                    💡 Ví dụ Hà Đông: lat = <b>20.9706</b>, lng = <b>105.7777</b>
+                  <div style={{ background: '#eff6ff', borderRadius: 10, padding: '12px 18px', fontSize: 12, color: '#1e40af' }}>
+                    💡 Hà Đông: lat = <b>20.9706</b>, lng = <b>105.7777</b>
                   </div>
                 </div>
               ) : (
-                <Suspense fallback={<div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}>Đang tải bản đồ...</div>}>
+                <Suspense fallback={<div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Đang tải bản đồ...</div>}>
                   <MapView stores={storesWithCoords} onEdit={openEdit} />
                 </Suspense>
               )}
             </div>
           )}
 
-          {/* GRID / LIST VIEW */}
           {view !== 'map' && (
             <>
               {stores.length === 0 && !loading ? (
@@ -296,10 +322,14 @@ export default function Home() {
                   {stores.map(s => {
                     const cat = getCat(s.type);
                     return (
-                      <div key={s.id} style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: 14, overflow: 'hidden', cursor: 'pointer' }}>
-                        <div style={{ height: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 42, position: 'relative' }} className={cat.cls}>
-                          {cat.icon}
-                          <span style={{ position: 'absolute', top: 10, right: 10, fontSize: 10, fontWeight: 700, padding: '3px 10px', borderRadius: 20, textTransform: 'uppercase' }} className={statusBadge(s.status)}>{s.status}</span>
+                      <div key={s.id} style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: 14, overflow: 'hidden' }}>
+                        <div style={{ height: 140, position: 'relative', overflow: 'hidden', background: catBg[cat.cls] || '#f8fafc' }}>
+                          {s.image_url ? (
+                            <img src={s.image_url} alt={s.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                          ) : (
+                            <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 48 }}>{cat.icon}</div>
+                          )}
+                          <span style={{ position: 'absolute', top: 10, right: 10, ...statusStyle(s.status) }}>{s.status}</span>
                         </div>
                         <div style={{ padding: '14px 16px 16px' }}>
                           <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>{s.name}</div>
@@ -332,29 +362,21 @@ export default function Home() {
                     const cat = getCat(s.type);
                     return (
                       <div key={s.id} style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: 12, padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 16 }}>
-                        <div style={{ fontSize: 32, width: 48, textAlign: 'center' }}>{cat.icon}</div>
+                        <div style={{ width: 52, height: 52, borderRadius: 10, overflow: 'hidden', flexShrink: 0, background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          {s.image_url ? <img src={s.image_url} alt={s.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ fontSize: 26 }}>{cat.icon}</span>}
+                        </div>
                         <div style={{ flex: 1 }}>
                           <div style={{ fontSize: 15, fontWeight: 700 }}>{s.name}</div>
                           <div style={{ fontSize: 13, color: '#64748b', marginTop: 2 }}>{s.type} · {s.district || s.address}</div>
                           <div style={{ display: 'flex', gap: 12, marginTop: 6, flexWrap: 'wrap' }}>
-                            {[
-                              s.address && `📍 ${s.address}`,
-                              s.hours && `🕐 ${s.hours}`,
-                              s.price && `💰 ~${s.price}k`,
-                              s.phone && `📞 ${s.phone}`
-                            ].filter(Boolean).map((m, i) => (
+                            {[s.address && `📍 ${s.address}`, s.hours && `🕐 ${s.hours}`, s.price && `💰 ~${s.price}k`, s.phone && `📞 ${s.phone}`].filter(Boolean).map((m, i) => (
                               <span key={i} style={{ fontSize: 12, color: '#64748b' }}>{m}</span>
                             ))}
                           </div>
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                          <span style={{ fontSize: 10, fontWeight: 700, padding: '3px 10px', borderRadius: 20, textTransform: 'uppercase' }} className={statusBadge(s.status)}>{s.status}</span>
-                          {s.rating > 0 && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                              <span style={{ color: '#f59e0b', fontSize: 12 }}>{stars(s.rating)}</span>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{s.rating}</span>
-                            </div>
-                          )}
+                          <span style={statusStyle(s.status)}>{s.status}</span>
+                          {s.rating > 0 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ color: '#f59e0b', fontSize: 12 }}>{stars(s.rating)}</span><span style={{ fontWeight: 600, fontSize: 13 }}>{s.rating}</span></div>}
                           <div style={{ display: 'flex', gap: 6 }}>
                             <button onClick={() => openEdit(s)} style={{ padding: '5px 12px', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: 12, fontWeight: 600, cursor: 'pointer', background: 'white' }}>✏️ Sửa</button>
                             <button onClick={() => deleteStore(s.id)} style={{ padding: '5px 12px', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: 12, fontWeight: 600, cursor: 'pointer', background: 'white', color: '#dc2626' }}>🗑️</button>
@@ -378,7 +400,56 @@ export default function Home() {
               <div style={{ fontSize: 18, fontWeight: 700 }}>{editId ? '✏️ Chỉnh sửa' : '➕ Thêm mới'}</div>
               <button onClick={() => setModal(false)} style={{ width: 32, height: 32, borderRadius: 8, border: '1px solid #e2e8f0', background: 'none', cursor: 'pointer', fontSize: 16 }}>✕</button>
             </div>
+
             <div style={{ padding: '20px 24px' }}>
+              {/* PREVIEW ẢNH */}
+              <div style={{ marginBottom: 20 }}>
+                <label style={{ fontSize: 12, fontWeight: 600, color: '#64748b', letterSpacing: 0.5, textTransform: 'uppercase', display: 'block', marginBottom: 8 }}>Ảnh cửa hàng</label>
+                <div style={{ width: '100%', height: 180, borderRadius: 12, overflow: 'hidden', background: '#f1f5f9', border: '2px dashed #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 10, position: 'relative' }}>
+                  {form.image_url ? (
+                    <>
+                      <img src={form.image_url} alt="preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                      <button onClick={() => setForm(v => ({ ...v, image_url: '' }))} style={{ position: 'absolute', top: 8, right: 8, width: 28, height: 28, borderRadius: '50%', background: 'rgba(0,0,0,0.55)', color: 'white', border: 'none', cursor: 'pointer', fontSize: 14, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>✕</button>
+                    </>
+                  ) : (
+                    <div style={{ textAlign: 'center', color: '#94a3b8' }}>
+                      <div style={{ fontSize: 40, marginBottom: 8 }}>🖼️</div>
+                      <div style={{ fontSize: 13 }}>Chưa có ảnh</div>
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                  {(['url', 'file'] as const).map(tab => (
+                    <button key={tab} onClick={() => setImageTab(tab)} style={{ flex: 1, padding: '8px 0', borderRadius: 8, border: '1px solid #e2e8f0', background: imageTab === tab ? '#005db6' : 'white', color: imageTab === tab ? 'white' : '#64748b', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                      {tab === 'url' ? '🔗 Nhập URL' : '📁 Upload file'}
+                    </button>
+                  ))}
+                </div>
+
+                {imageTab === 'url' && (
+                  <input type="text" placeholder="https://..." value={form.image_url}
+                    onChange={e => setForm(v => ({ ...v, image_url: e.target.value }))}
+                    style={{ width: '100%', padding: '10px 13px', border: '1px solid #e2e8f0', borderRadius: 10, fontSize: 14, outline: 'none', boxSizing: 'border-box' }} />
+                )}
+
+                {imageTab === 'file' && (
+                  <div>
+                    <input type="file" accept="image/*" id="img-upload" style={{ display: 'none' }}
+                      onChange={e => {
+                        const file = e.target.files?.[0];
+                        if (file) handleImageUpload(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    <label htmlFor="img-upload" style={{ display: 'block', width: '100%', padding: '10px 0', border: '1px dashed #005db6', borderRadius: 10, textAlign: 'center', fontSize: 14, color: '#005db6', fontWeight: 600, cursor: 'pointer', background: '#eff6ff' }}>
+                      📁 Chọn ảnh từ máy tính
+                    </label>
+                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6, textAlign: 'center' }}>JPG, PNG, WebP · Tự động resize về 800×600px · Tối đa 5MB</div>
+                  </div>
+                )}
+              </div>
+
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
                 {([
                   { id: 'name', label: 'Tên cửa hàng *', col: 'full', ph: 'Phở Hà Nội 1990' },
@@ -415,7 +486,6 @@ export default function Home() {
                   </select>
                 </div>
 
-                {/* Tọa độ */}
                 <div style={{ gridColumn: '1 / -1', background: '#f0f9ff', borderRadius: 10, padding: '12px 14px', border: '1px solid #bae6fd' }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#0369a1', marginBottom: 10 }}>🗺️ Tọa độ bản đồ (tùy chọn)</div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -429,11 +499,12 @@ export default function Home() {
                     </div>
                   </div>
                   <div style={{ fontSize: 11, color: '#64748b', marginTop: 8 }}>
-                    💡 Lấy tọa độ: Mở <a href="https://maps.google.com" target="_blank" rel="noreferrer" style={{ color: '#005db6' }}>Google Maps</a> → Click chuột phải vào địa điểm → Copy tọa độ
+                    💡 Mở <a href="https://maps.google.com" target="_blank" rel="noreferrer" style={{ color: '#005db6' }}>Google Maps</a> → Click chuột phải → Copy tọa độ
                   </div>
                 </div>
               </div>
             </div>
+
             <div style={{ padding: '16px 24px 20px', borderTop: '1px solid #e2e8f0', display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
               <button onClick={() => setModal(false)} style={{ padding: '10px 20px', borderRadius: 10, border: '1px solid #e2e8f0', background: 'none', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>Hủy</button>
               <button onClick={saveStore} style={{ padding: '10px 24px', borderRadius: 10, border: 'none', background: '#005db6', color: 'white', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>💾 Lưu</button>
@@ -442,7 +513,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* TOAST */}
       {toast && (
         <div style={{ position: 'fixed', bottom: 24, right: 24, background: toast.type === 'success' ? '#16a34a' : toast.type === 'error' ? '#dc2626' : '#1e293b', color: 'white', padding: '12px 20px', borderRadius: 12, fontSize: 14, fontWeight: 500, zIndex: 300, boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
           {toast.msg}
